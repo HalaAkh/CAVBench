@@ -3,7 +3,8 @@
     python experiments/final_report.py            # reads results/*.csv -> results/final_report.md
 
 Sections (each is skipped if its results file is missing):
-  1. E1 main comparison: every method, per scenario, with 95 % confidence intervals
+  1. E1 main comparison: every method, per scenario, with 95 % confidence intervals,
+     and the matched episodes run by every method (the paper's main table)
   2. E1 paired tests: UCRA against every other method on the same episodes
   3. CoDrivingLLM Table I format (success, PET, travel velocity)
   4. Oracle gap: how close UCRA comes to perfect information
@@ -12,6 +13,11 @@ Sections (each is skipped if its results file is missing):
   7. Sensitivity: number of rollouts (E4), parameters one at a time (E7),
      wrong noise assumption (E7b)
   8. Real-time: decision time (E5)
+  9. CoDrivingLLM's released code in its own simulator (Protocol A,
+     results/protocolA_results.csv written by run_original_protocol.py)
+
+Episode time is given twice: over all episodes, and over successful episodes
+only (episodes that end early in a collision shorten the first value).
 
 Statistics: proportions with Wilson 95 % intervals; means with t-based 95 %
 intervals; paired comparisons on matched episodes (same scenario, noise and
@@ -98,7 +104,8 @@ def summary(d: pd.DataFrame, keys: list[str]) -> pd.DataFrame:
             "Collisions": int(g["collision"].sum()),
             "Time-outs": int(g["timeout"].sum()),
             "Severe-conflict episodes (PET<1.5 s)": int(g["any_severe_conflict"].sum()),
-            "Episode time [s]": mean_ci(g["episode_time"]),
+            "Episode time, all [s]": mean_ci(g["episode_time"]),
+            "Episode time, successful [s]": mean_ci(g.loc[g["success"].astype(bool), "episode_time"]),
             "CAV speed [m/s]": mean_ci(g["avg_speed"], 2),
         })
         rows.append(row)
@@ -124,12 +131,32 @@ def paired(d: pd.DataFrame, ref: str, other: str, keys=("scenario", "noise", "se
     return out
 
 
+def matched(e1: pd.DataFrame) -> pd.DataFrame | None:
+    """intersection episodes (noise, seed) run by every compared method; the oracle keeps its own subset"""
+    d = e1[e1["scenario"] == "intersection"]
+    methods = [m for m in d["arbiter"].unique() if m != "Oracle"]
+    keys = None
+    for m in methods:
+        k = set(map(tuple, d.loc[d["arbiter"] == m, ["noise", "seed"]].values))
+        keys = k if keys is None else keys & k
+    if not keys:
+        return None
+    keep = [(n, s) in keys for n, s in zip(d["noise"], d["seed"])]
+    return d[keep]
+
+
 # ---------------------------------------------------------------- sections
 def s_e1(out: list[str], e1: pd.DataFrame) -> None:
     out.append("## 1. E1: UCRA against the baselines\n")
     out.append("All noise levels pooled. Same seeds for every method (the oracle and "
                "CoDrivingLLM were run on fewer noise levels, see the episode counts).\n")
     out.append(md(summary(e1, ["scenario", "arbiter"])) + "\n")
+    m = matched(e1)
+    if m is not None:
+        n_ep = m[m["arbiter"] == "UCRA"].shape[0]
+        out.append(f"### Matched episodes: the {n_ep} intersection episodes (noise level, seed) run by every "
+                   "method except the oracle; the oracle ran the noise-free ones\n")
+        out.append(md(summary(m, ["arbiter"])) + "\n")
     out.append("### Noise level none only (the CoDrivingLLM paper's setting)\n")
     out.append(md(summary(e1[e1["noise"] == "none"], ["scenario", "arbiter"])) + "\n")
     out.append("## 2. E1 paired tests: UCRA against each method on the same episodes\n")
@@ -243,10 +270,11 @@ def s_sensitivity(out: list[str], e4, e7, e7b) -> None:
         out.append("### Number of rollouts N: accuracy of the risk estimate (E4, Theorem 1)\n")
         rows = []
         for n, g in e4.groupby("N"):
-            bound = min(1.0, 2 * 4 * math.exp(-2 * n * 0.15 ** 2))
+            b3, b4 = (min(1.0, 2 * k * math.exp(-2 * n * 0.15 ** 2)) for k in (3, 4))
             rows.append({"N": n, "Mean |error|": f"{g.max_abs_error.mean():.3f}",
                          "P(|error| >= 0.15)": f"{100 * (g.max_abs_error >= 0.15).mean():.2f} %",
-                         "Theorem 1 bound (K = 4)": f"{100 * bound:.1f} %", "Max error": f"{g.max_abs_error.max():.3f}"})
+                         "Theorem 1 bound, K = 3 (tested groups)": f"{100 * b3:.2f} %",
+                         "Theorem 1 bound, K = 4": f"{100 * b4:.2f} %", "Max error": f"{g.max_abs_error.max():.3f}"})
         out.append(md(pd.DataFrame(rows)) + "\n")
     if e7 is not None:
         out.append("### Parameters one at a time (E7)\n")
@@ -287,18 +315,60 @@ def s_realtime(out: list[str], e5) -> None:
     out.append(md(pd.DataFrame(rows)) + "\n")
 
 
+def s_protocol_a(out: list[str], pa) -> None:
+    if pa is None:
+        return
+    out.append("## 9. CoDrivingLLM's released code in its own simulator (Protocol A)\n")
+    out.append("The authors' code (github.com/FanGShiYuu/CoDrivingLLM, commit f9e71fe) run unchanged in its own "
+               "simulator with gpt-4o-mini: zero-shot on seeds 0-19, memory built on seeds 100-119, then seeds 0-19 "
+               "again with the memory frozen and queried (2-shot).\n")
+    pa = pa[pa["dry_run"].astype(int) == 0] if "dry_run" in pa else pa
+    names = {"zeroshot": "zero-shot (as released)", "build": "memory building (not a result)",
+             "eval": "2-shot memory (frozen)"}
+    rows = []
+    for ph in ["zeroshot", "build", "eval"]:
+        g = pa[pa["phase"] == ph]
+        if len(g) == 0:
+            continue
+        ok = g["success"].astype(bool)
+        rows.append({"Phase": names[ph], "Seeds": f"{g.seed.min()}-{g.seed.max()}", "Episodes": len(g),
+                     "Success % [95% CI]": pct(g["success"]), "Collision-free % [95% CI]": pct(~g["collision"].astype(bool)),
+                     "Collisions": int(g["collision"].sum()), "Time-outs": int(g["timeout"].sum()),
+                     "Episode time, successful [s]": mean_ci(g.loc[ok, "sim_time_s"]),
+                     "CAV speed [m/s]": mean_ci(g["mean_cav_speed"], 2),
+                     "LLM calls": int(g["llm_calls"].sum()), "Cost [US$]": f"{g['cost_usd'].sum():.2f}"})
+    out.append(md(pd.DataFrame(rows)) + "\n")
+    z, e = pa[pa["phase"] == "zeroshot"].set_index("seed"), pa[pa["phase"] == "eval"].set_index("seed")
+    idx = z.index.intersection(e.index)
+    if len(idx):
+        x, y, p = mcnemar(e.loc[idx, "success"], z.loc[idx, "success"])
+        out.append(f"Memory against zero-shot on the same {len(idx)} seeds: success only with memory / only without "
+                   f"= {x} / {y} (exact McNemar p {fmt_p(p)}).\n")
+    ev = pa[pa["phase"] == "eval"]
+    if len(ev):
+        k = int(ev["success"].astype(bool).sum())
+        p = stats.fisher_exact([[k, len(ev) - k], [18, 2]])[1]
+        out.append(f"Against the 90 % (18 of 20) reported in Table I of Fang et al. (2025): Fisher's exact p {fmt_p(p)}.\n")
+    out.append("Results released with their code (videos&data/intersection/): zero-shot 74 %, 2-shot memory 90 %, "
+               "5-shot memory 80 %. Their code samples gpt-4o-mini at the default temperature (1.0) without a seed, "
+               "so runs differ, and the released memory database is empty, so the memory was rebuilt with their "
+               "procedure.\n")
+
+
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", type=Path, default=RES / "final_report.md")
     a = ap.parse_args(argv)
     e1, e2, e3, e4 = load("e1_baselines"), load("e2_uncertainty_ablation"), load("e3_fallback_ablation"), load("e4_rollout_sensitivity")
     e5, e6, e7, e7b = load("e5_realtime"), load("e6_v2x_channel"), load("e7_sensitivity"), load("e7_noise_mismatch")
+    pa = load("protocolA_results")
     out = ["# CAVBench: final results\n"]
     if e1 is not None:
         s_e1(out, e1); s_table1(out, e1); s_oracle(out, e1); s_robust(out, e1, e6)
     s_ablation(out, e2, e3, e6)
     s_sensitivity(out, e4, e7, e7b)
     s_realtime(out, e5)
+    s_protocol_a(out, pa)
     text = "\n".join(out)
     a.out.parent.mkdir(parents=True, exist_ok=True)
     a.out.write_text(text, encoding="utf-8")
