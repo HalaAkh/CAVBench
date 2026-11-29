@@ -1,6 +1,7 @@
 """Figures for the paper, one figure per image, from the CSV files in results/.
 
-    python experiments/make_figures.py
+    python experiments/make_figures.py            # titled figures for reading
+    python experiments/make_figures.py --paper    # paper versions, results/figures_paper/
 
 Writes PNG files to results/figures/, in four groups:
   1_main_*        all methods compared (lower bound, classic, latest, ours, upper bound)
@@ -14,6 +15,7 @@ Success = no collision and all CAVs arrived; error bars = 95 % Wilson intervals.
 """
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import matplotlib
@@ -25,7 +27,8 @@ from scipy.stats import binomtest  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 RES = ROOT / "results"
-OUT = RES / "figures"
+PAPER = "--paper" in sys.argv   # no titles or footnotes (the LaTeX caption carries them), 300 dpi
+OUT = RES / ("figures_paper" if PAPER else "figures")
 
 # role of each method, in display order (left to right / top to bottom)
 METHODS = [
@@ -85,10 +88,14 @@ def stars(p):
 
 
 def save(fig, name, note=None):
+    if PAPER:
+        for ax in fig.axes:
+            ax.set_title("")
+        note = None
     if note:
         fig.text(0.01, -0.07, note, ha="left", va="top", fontsize=9.5, color="#555", wrap=True)
     OUT.mkdir(parents=True, exist_ok=True)
-    fig.savefig(OUT / f"{name}.png", dpi=200)
+    fig.savefig(OUT / f"{name}.png", dpi=300 if PAPER else 200)
     plt.close(fig)
     print(f"  {name}.png")
 
@@ -255,26 +262,59 @@ def main_figures(e1):
          "completed by both. MCTS can exceed 100 % because the oracle is an upper bound with perfect "
          "information, not a proven optimum.")
 
-    # CoDrivingLLM on its own protocol
+    codrivingllm_protocol_fig(d1)
+
+
+def codrivingllm_protocol_fig(d1):
+    """CoDrivingLLM on its own 20-episode, noise-free protocol, measured in two simulators.
+
+    Left group: the authors' released code run unchanged in their own simulator (Protocol A,
+    results/protocolA_results.csv from run_original_protocol.py; zero-shot on seeds 0-19, then
+    the same seeds with the memory built on seeds 100-119). Right group: CAVBench, first 20
+    noise-free evaluation seeds. Only measured values are shown; the values reported in the
+    original paper are listed in the paper's table, not here.
+    """
     d20 = d1[(d1.noise == "none") & (d1.seed < 1020)]
-    f = lambda m: 100 * d20[d20.arbiter == m].success.astype(bool).mean()
-    rows = [("their paper:\nno memory", 40, "#c9ced3"), ("ours:\nas released", f("CoDrivingLLM"), COL["CoDrivingLLM"]),
-            ("ours:\n+ memory", f("CoDrivingLLM-memory"), COL["CoDrivingLLM-memory"]),
-            ("their paper:\n20+ interactions", 75, "#c9ced3"), ("their paper:\nbest (Table I)", 90, "#c9ced3"),
-            ("UCRA\n(ours)", f("UCRA"), UCRA_C)]
+    groups = []
+    pa = load("protocolA_results")
+    if pa is not None:
+        pa = pa[pa.dry_run.astype(int) == 0]
+        zs, ev = pa[pa.phase == "zeroshot"].success, pa[pa.phase == "eval"].success
+        groups.append(("their simulator: released code (Protocol A)",
+                       [("CoDrivingLLM", zs, COL["CoDrivingLLM"]),
+                        ("CoDrivingLLM\n+ memory", ev, COL["CoDrivingLLM-memory"])]))
+    groups.append(("CAVBench: same protocol, our simulator",
+                   [("CoDrivingLLM", d20[d20.arbiter == "CoDrivingLLM"].success, COL["CoDrivingLLM"]),
+                    ("CoDrivingLLM\n+ memory", d20[d20.arbiter == "CoDrivingLLM-memory"].success,
+                     COL["CoDrivingLLM-memory"]),
+                    ("UCRA\n(ours)", d20[d20.arbiter == "UCRA"].success, UCRA_C)]))
+
     fig, ax = plt.subplots(figsize=(10, 5))
-    x = np.arange(len(rows))
-    ax.bar(x, [r[1] for r in rows], color=[r[2] for r in rows], width=0.65,
-           hatch=["//" if "paper" in r[0] else "" for r in rows], edgecolor="white")
-    for xi, r in zip(x, rows):
-        ax.text(xi, r[1] + 2, f"{r[1]:.0f} %", ha="center", fontsize=12, fontweight="bold" if "UCRA" in r[0] else "normal")
-    ax.set_xticks(x, [r[0] for r in rows], fontsize=10)
-    ax.set_ylim(0, 110)
+    x0, ticks, labels = 0.0, [], []
+    for gi, (gname, bars) in enumerate(groups):
+        xs = x0 + np.arange(len(bars))
+        for xi, (lab, s, c) in zip(xs, bars):
+            if len(s) == 0:
+                continue
+            p, lo, hi = pct(s)
+            ax.bar(xi, p, color=c, width=0.65, yerr=[[lo], [hi]], capsize=4, error_kw={"lw": 1, "ecolor": "#444"})
+            ax.text(xi + 0.08, p + 2, f"{p:.0f} %", ha="left", fontsize=12,
+                    fontweight="bold" if "UCRA" in lab else "normal")
+            ax.text(xi, 3, f"n={len(s)}", ha="center", fontsize=9.5, color="white")
+            ticks.append(xi); labels.append(lab)
+        ax.text(xs.mean(), 116, gname, ha="center", fontsize=11, fontweight="bold")
+        if gi < len(groups) - 1:
+            ax.axvline(xs[-1] + 1, color="#888", ls="--", lw=1)
+        x0 = xs[-1] + 2
+    ax.set_xticks(ticks, labels, fontsize=10)
+    ax.set_ylim(0, 122)
+    ax.set_yticks(range(0, 101, 20))
     ax.set_ylabel("success (%)  ↑ better")
-    ax.set_title("Benchmark: CoDrivingLLM on its own protocol (20 episodes, no noise)")
-    save(fig, "1_main_codrivingllm_protocol", "Hatched grey bars: values reported by Fang et al. (2025) in their "
-         "simulator. Coloured bars: our runs on the first 20 evaluation seeds. Our run of the released code "
-         "reproduces their 40 %.")
+    ax.set_title("CoDrivingLLM on its own protocol (20 episodes, no noise)", pad=28)
+    save(fig, "1_main_codrivingllm_protocol", "Left: the authors' released code run unchanged in their own "
+         "simulator (Protocol A). Right: CAVBench, first 20 noise-free evaluation seeds. The two simulators "
+         "are not directly comparable. Error bars: 95 % Wilson intervals. Values reported in the original "
+         "paper (up to 90 % with memory) are listed in the paper's table.")
 
 
 # ----------------------------------------------------------------- 2. ablation
