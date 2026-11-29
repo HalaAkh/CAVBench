@@ -95,7 +95,7 @@ uncertainty U and fuzzy acceptability A.
 python experiments/run_all.py              # E4, E5, E2, E3, E1 (without CoDrivingLLM), E6, E7, E7b
 python experiments/run_all.py --with-llm   # the same, plus CoDrivingLLM as released (API key)
 python experiments/final_report.py         # tables and paired tests -> results/final_report.md
-python experiments/make_figures.py         # figures -> results/figures/ (PDF + PNG)
+python experiments/make_figures.py --paper # paper versions (no titles or notes, 300 dpi) -> results/figures_paper/
 ```
 
 MCTS, the oracle and CoDrivingLLM with memory are run separately (see their sections
@@ -323,7 +323,7 @@ stronger layer can hide arbitration errors.
 | UCRA | proposed | 98.6 % (3 scenarios, 2400 episodes) | 37 % faster than FCFS; decides in 56–98 ms |
 | FCFS | classic | 95.6 % | 1 collision but 105 time-outs; 83.7 % at high noise, 88 % in dense traffic |
 | MCTS | latest | 96.5 % (intersection) | as safe as UCRA, 6 % faster, but about 8 s per decision |
-| CoDrivingLLM | latest | 56 % as released, 65 % with memory (intersection) | 40 % on its own 20-seed protocol, as reported in its paper |
+| CoDrivingLLM | latest | 56 % as released, 65 % with memory (intersection) | own 20-seed protocol: 40 % / 60 % in CAVBench; 70 % / 65 % with the released code in its own simulator (reported: 90 %) |
 | Oracle | upper bound | 99.0 % | UCRA reaches 78–96 % of its efficiency |
 
 Full tables, paired tests and the robustness, ablation and sensitivity analyses:
