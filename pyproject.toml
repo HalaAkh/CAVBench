@@ -10,7 +10,7 @@ readme = "README.md"
 license = {text = "MIT"}
 authors = [{name = "Hala El Akhrass"}, {name = "Mariam Kafel"}]
 requires-python = ">=3.10"
-dependencies = ["highway-env>=1.10", "gymnasium>=1.0", "numpy>=1.26", "scipy>=1.11",
+dependencies = ["highway-env==1.12.1", "gymnasium>=1.0", "numpy>=1.26", "scipy>=1.11",
                 "pandas>=2.0", "scikit-fuzzy>=0.5", "pyyaml>=6.0"]
 
 [project.optional-dependencies]
