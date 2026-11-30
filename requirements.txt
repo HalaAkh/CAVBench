@@ -1,4 +1,4 @@
-highway-env>=1.10
+highway-env==1.12.1
 gymnasium>=1.0
 numpy>=1.26
 scipy>=1.11
