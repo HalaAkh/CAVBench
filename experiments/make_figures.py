@@ -74,7 +74,8 @@ def pct(s):
     k, n = int(s.sum()), len(s)
     lo, hi = wilson(k, n)
     p = k / n
-    return 100 * p, 100 * (p - lo), 100 * (hi - p)
+    # max(0, ...) guards against tiny negative values from floating-point rounding at 0 % or 100 %
+    return 100 * p, 100 * max(0.0, p - lo), 100 * max(0.0, hi - p)
 
 
 def mcnemar(a, b):
@@ -263,6 +264,7 @@ def main_figures(e1):
          "information, not a proven optimum.")
 
     codrivingllm_protocol_fig(d1)
+    codrivingllm_noise_fig(d1)
 
 
 def _grouped_bars(ax, groups, ytop=128, head_y=110):
@@ -276,7 +278,7 @@ def _grouped_bars(ax, groups, ytop=128, head_y=110):
                 continue
             p, lo, hi = pct(s)
             ax.bar(xi, p, color=c, width=0.65, yerr=[[lo], [hi]], capsize=4, error_kw={"lw": 1, "ecolor": "#444"})
-            ax.text(xi, p + hi + 2, f"{p:.0f} %" if p == round(p) else f"{p:.1f} %", ha="center", fontsize=12,
+            ax.text(xi, p + hi + 2, f"{p:.0f} %" if abs(p - round(p)) < 1e-6 else f"{p:.1f} %", ha="center", fontsize=12,
                     fontweight="bold" if "UCRA" in lab else "normal", color=UCRA_C if "UCRA" in lab else "black")
             ax.text(xi, 3, f"n={len(s)}", ha="center", fontsize=9.5, color="white")
             ticks.append(xi); labels.append(lab)
@@ -291,22 +293,17 @@ def _grouped_bars(ax, groups, ytop=128, head_y=110):
 
 
 def codrivingllm_protocol_fig(d1):
-    """How CoDrivingLLM was tested: three settings, two panels side by side.
+    """CoDrivingLLM under its own protocol: 20 noise-free episodes, in two simulators.
 
-    (a) Its own 20-episode, noise-free protocol, in two simulators.
-        Left group: the authors' released code run unchanged in their own simulator (Protocol A,
-        results/protocolA_results.csv from run_original_protocol.py; zero-shot on seeds 0-19, then
-        the same seeds with the memory built on seeds 100-119). Right group: CAVBench, the first 20
-        noise-free evaluation seeds, with UCRA on the same seeds.
-    (b) The matched comparison (the episodes run by every compared method, as in Table 7) split
-        by noise level: no noise vs. high noise (1.5 m, 1 m/s), same seeds for every method.
-    Only measured values are shown; the values reported in the original paper (up to 90 % with
-    memory) are listed in the paper's table, not here. Error bars: 95 % Wilson intervals.
+    Left group: the authors' released code run unchanged in their own simulator (Protocol A,
+    results/protocolA_results.csv from run_original_protocol.py; zero-shot on seeds 0-19, then the
+    same seeds with the memory built on seeds 100-119). Right group: CAVBench, the first 20
+    noise-free evaluation seeds, with UCRA on the same seeds. Only measured values are shown; the
+    values reported in the original paper (up to 90 % with memory) are listed in the paper's table.
+    Error bars: 95 % Wilson intervals.
     """
     llm, mem = COL["CoDrivingLLM"], COL["CoDrivingLLM-memory"]
-    fig, (ax_a, ax_b) = plt.subplots(1, 2, figsize=(17, 5.6), gridspec_kw={"width_ratios": [5, 6], "wspace": 0.18})
-
-    # (a) the 20-episode protocol in two simulators
+    fig, ax = plt.subplots(figsize=(8.5, 5.6))
     d20 = d1[(d1.noise == "none") & (d1.seed < 1020)]
     groups = []
     pa = load("protocolA_results")
@@ -319,32 +316,31 @@ def codrivingllm_protocol_fig(d1):
                    [("CoDriving-\nLLM", d20[d20.arbiter == "CoDrivingLLM"].success, llm),
                     ("+ memory", d20[d20.arbiter == "CoDrivingLLM-memory"].success, mem),
                     ("UCRA\n(ours)", d20[d20.arbiter == "UCRA"].success, UCRA_C)]))
-    _grouped_bars(ax_a, groups)
-    ax_a.set_title("Its own protocol: 20 episodes, no noise", pad=34)
+    _grouped_bars(ax, groups)
+    ax.set_title("CoDrivingLLM under its own protocol: 20 episodes, no noise", pad=34)
+    save(fig, "1_main_codrivingllm_protocol",
+         "Left: the authors' released code run unchanged in their own simulator (Protocol A). Right: "
+         "CAVBench, first 20 noise-free evaluation seeds, same seeds for UCRA. The two simulators are not "
+         "directly comparable. Error bars: 95 % Wilson intervals.")
 
-    # (b) matched episodes, by noise level
+
+def codrivingllm_noise_fig(d1):
+    """The matched episodes (run by every compared method, as in Table 7) split by noise level:
+    no noise vs. high noise (1.5 m, 1 m/s), same seeds for every method. 95 % Wilson intervals."""
+    llm, mem = COL["CoDrivingLLM"], COL["CoDrivingLLM-memory"]
+    fig, ax = plt.subplots(figsize=(10, 5.6))
     dm = matched(d1)
-    groups_b = []
+    groups = []
     for nz, name in [("none", "no noise"), ("high", "high noise\n(1.5 m, 1 m/s)")]:
         g = dm[dm.noise == nz]
-        groups_b.append((name, [("CoDriving-\nLLM", g[g.arbiter == "CoDrivingLLM"].success, llm),
-                                ("+ memory", g[g.arbiter == "CoDrivingLLM-memory"].success, mem),
-                                ("UCRA\n(ours)", g[g.arbiter == "UCRA"].success, UCRA_C)]))
-    _grouped_bars(ax_b, groups_b)
-    ax_b.set_ylabel("")
-    ax_b.set_title("Matched episodes (Table 7): no noise vs. high noise", pad=34)
-
-    # panel letters stay in the paper version (titles are removed there)
-    if PAPER:
-        for ax, letter in [(ax_a, "(a)"), (ax_b, "(b)")]:
-            ax.text(0.5, -0.22, letter, transform=ax.transAxes, ha="center", fontsize=12)
-
-    save(fig, "1_main_codrivingllm_protocol",
-         "(a) Left: the authors' released code run unchanged in their own simulator (Protocol A). Right: CAVBench, "
-         "first 20 noise-free evaluation seeds, same seeds for UCRA. The two simulators are not directly comparable. "
-         "(b) The matched intersection episodes of Table 7, split by noise level; same seeds for every method. "
-         "Error bars: 95 % Wilson intervals. Values reported in the original paper (up to 90 % with memory) are "
-         "listed in the paper's table.")
+        groups.append((name, [("CoDriving-\nLLM", g[g.arbiter == "CoDrivingLLM"].success, llm),
+                              ("+ memory", g[g.arbiter == "CoDrivingLLM-memory"].success, mem),
+                              ("UCRA\n(ours)", g[g.arbiter == "UCRA"].success, UCRA_C)]))
+    _grouped_bars(ax, groups)
+    ax.set_title("Matched episodes (Table 7): no noise vs. high noise", pad=34)
+    save(fig, "1_main_codrivingllm_noise",
+         "The matched intersection episodes of Table 7 split by noise level; same seeds for every method. "
+         "Error bars: 95 % Wilson intervals.")
 
 
 # ----------------------------------------------------------------- 2. ablation
